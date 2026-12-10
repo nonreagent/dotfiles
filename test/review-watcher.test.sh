@@ -752,6 +752,61 @@ test_review_pr_shares_the_react_lock() {
   [ "$ok" = 1 ]
 }
 
+# A search that cannot reach GitHub must say so in one line and fail, so the poll
+# can stop rather than act on an empty result.
+test_search_failure_is_one_line_and_nonzero() {
+  local bin err rc; bin="$(mktemp -d)"
+  cat > "$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "error connecting to api.github.com" >&2
+echo "check your internet connection or https://githubstatus.com" >&2
+exit 1
+STUB
+  chmod +x "$bin/gh"
+  err="$(PATH="$bin:$PATH" rw_open_prs 2>&1 >/dev/null)"; rc=$?
+  rm -rf "$bin"
+  [ "$rc" -ne 0 ] && [ "$(wc -l <<<"$err")" -eq 1 ] \
+    && grep -q 'error connecting to api.github.com' <<<"$err"
+}
+
+test_config_default_backoff() {
+  rw_load_config
+  [ "$POLL_BACKOFF" = "300" ]
+}
+
+# One failed search skips the whole poll: no sweep, no dispatch, no further calls.
+test_watcher_poll_fails_fast_on_search_error() {
+  local home bin rc ok=0
+  home="$(mktemp -d)"; bin="$(mktemp -d)"
+  cat > "$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$RW_HOME/gh-calls"
+case "$*" in
+  *--author*) echo "error connecting to api.github.com" >&2; exit 1 ;;
+  search*)    echo '[{"repository":{"nameWithOwner":"nonrational/myrepo"},"number":131,"isDraft":false,"author":{"login":"nonreagent"}}]' ;;
+  *)          echo '[]' ;;
+esac
+STUB
+  cat > "$bin/tmux" <<'STUB'
+#!/usr/bin/env bash
+case "$3" in
+  has-session) exit 1 ;;
+  new-session) : > "$RW_HOME/new-session-marker" ;;
+esac
+STUB
+  cat > "$bin/claude" <<'STUB'
+#!/usr/bin/env bash
+echo '{"loggedIn":true}'
+STUB
+  chmod +x "$bin/gh" "$bin/tmux" "$bin/claude"
+  : > "$home/config"
+  RW_HOME="$home" PATH="$bin:$PATH" "$REPO/overlay/bin/review-watcher" --once >/dev/null 2>&1; rc=$?
+  [ "$rc" -ne 0 ] && [ ! -f "$home/new-session-marker" ] \
+    && ! grep -qv '^search' "$home/gh-calls" && ok=1
+  rm -rf "$home" "$bin"
+  [ "$ok" = 1 ]
+}
+
 check test_config_defaults
 check test_config_override
 check test_seen_file_path
@@ -865,6 +920,9 @@ check test_watcher_notifies_untrusted_requester
 check test_watcher_leaves_draft_request_unseen
 check test_watcher_skips_seen_request
 check test_watcher_holds_reviews_while_logged_out
+check test_search_failure_is_one_line_and_nonzero
+check test_config_default_backoff
+check test_watcher_poll_fails_fast_on_search_error
 rm -rf "$RR_BIN" "$(dirname "$RR_ORIGIN")" "$WB_BIN"
 echo "----"; echo "$pass passed, $failc failed"
 [ "$failc" -eq 0 ]
