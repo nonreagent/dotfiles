@@ -7,6 +7,7 @@
 
 rw_load_config() {
   POLL_INTERVAL=45
+  POLL_BACKOFF=300
   REVIEWER_ALLOWLIST="nonrational"
   MAX_CONCURRENT=2
   REACTION_TIMEOUT=1500
@@ -75,13 +76,21 @@ rw_render_playbook() { # template_file repo pr review_state reviewer [requester]
       -e "s|{{REQUESTER}}|${6:-}|g" "$1"
 }
 
+# gh's own failure message is two lines per call; one line, naming the search, is
+# enough to see an outage or a rate limit in the journal.
 rw_search_prs() { # gh search flags... — open PRs as TSV: owner repo pr is_draft author
-  gh search prs "$@" --state open \
-     --json repository,number,isDraft,author --limit 100 \
-   | jq -r '.[] | [(.repository.nameWithOwner|split("/")[0]),
-                    (.repository.nameWithOwner|split("/")[1]),
-                    (.number|tostring), (.isDraft|tostring), .author.login]
-                   | @tsv'
+  local json err
+  err="$(mktemp)"
+  if ! json="$(gh search prs "$@" --state open \
+                 --json repository,number,isDraft,author --limit 100 2>"$err")"; then
+    echo "search ($*) failed: $(head -n1 "$err" | cut -c1-160)" >&2
+    rm -f "$err"; return 1
+  fi
+  rm -f "$err"
+  jq -r '.[] | [(.repository.nameWithOwner|split("/")[0]),
+                 (.repository.nameWithOwner|split("/")[1]),
+                 (.number|tostring), (.isDraft|tostring), .author.login]
+                | @tsv' <<<"$json"
 }
 
 rw_open_prs() { rw_search_prs --author "$RW_BOT_LOGIN"; }
