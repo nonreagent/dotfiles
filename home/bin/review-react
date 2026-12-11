@@ -58,8 +58,22 @@ gh pr checkout "$pr" --force >/dev/null 2>&1 \
 # is only seen once rw-merge itself reports success.
 if [ "$state" != "APPROVED" ]; then
   rw_mark_seen "$owner" "$repo" "$pr" "$review_id"
-elif "$HERE/rw-merge" "$owner" "$repo" "$pr" 2>&1 | tee -a "$log"; then
+elif merge_out="$("$HERE/rw-merge" "$owner" "$repo" "$pr" 2>&1)"; then
+  printf '%s\n' "$merge_out" | tee -a "$log"
   rw_mark_seen "$owner" "$repo" "$pr" "$review_id"
 else
-  echo "review-react: rw-merge did not merge $owner/$repo#$pr; leaving unseen for retry" >&2
+  # Leaving the review unseen re-ran a whole agent session every poll, each ending
+  # in the same refusal. Stop, and tell the operator once; a fresh approval retries.
+  printf '%s\n' "$merge_out" | tee -a "$log"
+  # A slow async merge can land after rw-merge stops waiting.
+  if [ "$(gh api "repos/$owner/$repo/pulls/$pr" --jq .merged 2>/dev/null)" != "true" ]; then
+    # GitHub's text goes into a comment; drop "@" so it cannot notify anyone.
+    reason="$(grep -m1 -E 'refusing|merge-async|pending after' <<<"$merge_out" | tr -d '@' || true)"
+    echo "review-react: rw-merge did not merge $owner/$repo#$pr; marking the approval seen" | tee -a "$log" >&2
+    gh pr comment "$pr" --repo "$owner/$repo" \
+       --body "@nonrational: approved, but the watcher could not merge it: ${reason:-see the watcher log}. Approve again to retry, or merge by hand." \
+       >/dev/null 2>&1 \
+      || echo "review-react: could not comment on $owner/$repo#$pr either" | tee -a "$log" >&2
+  fi
+  rw_mark_seen "$owner" "$repo" "$pr" "$review_id"
 fi

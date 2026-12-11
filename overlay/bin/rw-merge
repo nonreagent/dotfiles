@@ -17,10 +17,12 @@ while [ "$attempt" -le "$max_attempts" ]; do
   v="$(rw_merge_ready "$owner" "$repo" "$pr")"
   case "${v%% *}" in
     READY)
-      gh pr merge "$pr" --repo "$owner/$repo" --squash
-      sha="$(gh api "repos/$owner/$repo/pulls/$pr" --jq .merge_commit_sha 2>/dev/null || true)"
-      echo "rw-merge: merged $owner/$repo#$pr (squash, ${sha:-sha unavailable})"
-      exit 0 ;;
+      if sha="$(rw_merge_async "$owner" "$repo" "$pr")"; then
+        echo "rw-merge: merged $owner/$repo#$pr (squash, ${sha:-sha unavailable})"
+        exit 0
+      fi
+      echo "rw-merge: $owner/$repo#$pr merge failed; refusing to retry here" >&2
+      exit 1 ;;
     PENDING)
       sleep 30 ;;
     UNKNOWN)

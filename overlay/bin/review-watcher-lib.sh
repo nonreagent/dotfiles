@@ -119,6 +119,37 @@ rw_merge_ready() { # owner repo pr — READY | PENDING | UNKNOWN | NOT_READY <re
        end'
 }
 
+# `gh pr merge` and the synchronous REST merge both refuse stacked PRs; GitHub
+# documents merge-async as the required route for them, and it serves any PR.
+# For a stacked PR it also merges every open PR below it in the stack.
+rw_merge_async() { # owner repo pr — prints the merge commit sha, or "queued"; fails with the reason on stderr
+  local path="repos/$1/$2/pulls/$3/merge-async" res next status msg uuid waited=0
+  local step="${RW_MERGE_STEP:-5}" limit="${RW_MERGE_WAIT_SECS:-300}"
+  # A 409 means a request is already pending; gh exits non-zero but its body
+  # carries that request's uuid, so read the body either way.
+  res="$(gh api -X PUT "$path" -f merge_method=squash -f merge_action=direct_merge 2>/dev/null)"
+  while :; do
+    status="$(jq -r '.status // empty' <<<"$res" 2>/dev/null)"
+    case "$status" in
+      merged)   jq -r '.details.sha // empty' <<<"$res"; return 0 ;;
+      enqueued) echo "queued"; return 0 ;;
+      pending)
+        uuid="$(jq -r '.details.uuid // empty' <<<"$res")"
+        if [ -z "$uuid" ] || [ "$waited" -ge "$limit" ]; then
+          echo "merge request ${uuid:-without a uuid} still pending after ${waited}s" >&2; return 1
+        fi
+        sleep "$step"; waited=$((waited + step))
+        # A poll that errors says nothing about the merge, which runs on regardless;
+        # keep the last pending answer and ask again.
+        next="$(gh api "$path/$uuid" 2>/dev/null)"
+        jq -e '.status' <<<"$next" >/dev/null 2>&1 && res="$next" ;;
+      *)
+        msg="$(jq -r '.details.message // .message // empty' <<<"$res" 2>/dev/null)"
+        echo "merge-async ${status:-refused}: ${msg:-no response from GitHub}" >&2; return 1 ;;
+    esac
+  done
+}
+
 rw_clone_dir() { # owner repo
   printf '%s/repos/%s/%s' "$RW_HOME" "$1" "$2"
 }

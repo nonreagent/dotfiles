@@ -259,15 +259,15 @@ STUB
 }
 
 # rw-merge against a gh stub: `pr view` serves an UNKNOWN verdict, `api` serves
-# $GH_API_OUT, `pr merge` is recorded.
+# $GH_API_OUT, a merge-async request is recorded.
 rwm_invoke() { # api_out — prints rw-merge's combined output; sets RWM_RC
   local home bin; home="$(mktemp -d)"; bin="$(mktemp -d)"; : > "$home/config"
   cat > "$bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
   "pr view")  echo '{"reviewDecision":"APPROVED","mergeable":"UNKNOWN","statusCheckRollup":[]}' ;;
-  "pr merge") : > "$RW_HOME/merged-marker" ;;
-  api*)       printf '%b\n' "$GH_API_OUT" ;;
+  api*)       case "$*" in *merge-async*) : > "$RW_HOME/merged-marker" ;; esac
+              printf '%b\n' "$GH_API_OUT" ;;
 esac
 STUB
   chmod +x "$bin/gh"
@@ -287,25 +287,63 @@ test_rw_merge_unknown_unmerged_refuses_after_window() {
   [ "$RWM_RC" = 1 ] && [ "$RWM_MERGED" = 0 ] && [[ "$RWM_OUT" == *"still UNKNOWN"* ]]
 }
 
-test_rw_merge_success_prints_sha() {
+# rw-merge against a gh stub whose merge-async PUT answers $1 and whose result GET
+# answers $2. Stacked PRs refuse the synchronous merge, so async is the only route.
+rwm_async() { # put_response get_response — sets RWM_OUT, RWM_RC
   local home bin; home="$(mktemp -d)"; bin="$(mktemp -d)"; : > "$home/config"
   cat > "$bin/gh" <<'STUB'
 #!/usr/bin/env bash
-case "$1 $2" in
-  "pr view")  echo '{"reviewDecision":"APPROVED","mergeable":"MERGEABLE","statusCheckRollup":[]}' ;;
-  api*)       echo abc1234 ;;
+case "$*" in
+  "pr view"*)          echo '{"reviewDecision":"APPROVED","mergeable":"MERGEABLE","statusCheckRollup":[]}' ;;
+  "pr merge"*)         echo "GraphQL: This pull request is part of a stack" >&2; exit 1 ;;
+  *"-X PUT"*merge-async*) printf '%s\n' "$PUT_OUT"; [ -n "${PUT_RC:-}" ] && exit "$PUT_RC" ;;
+  *merge-async/*)      printf '%s\n' "$GET_OUT" ;;
 esac
+exit 0
 STUB
   chmod +x "$bin/gh"
-  local out; out="$(RW_HOME="$home" PATH="$bin:$PATH" "$REPO/overlay/bin/rw-merge" nonrational myrepo 131 2>&1)"
+  RWM_OUT="$(RW_HOME="$home" PATH="$bin:$PATH" PUT_OUT="$1" GET_OUT="$2" PUT_RC="${3:-}" \
+    RW_MERGE_STEP=1 RW_MERGE_WAIT_SECS=1 "$REPO/overlay/bin/rw-merge" nonrational myrepo 131 2>&1)"; RWM_RC=$?
   rm -rf "$home" "$bin"
-  [[ "$out" == *"merged nonrational/myrepo#131 (squash, abc1234)"* ]]
+}
+
+test_rw_merge_success_prints_sha() {
+  rwm_async '{"status":"merged","details":{"message":"done","sha":"abc1234"}}' ''
+  [ "$RWM_RC" = 0 ] && [[ "$RWM_OUT" == *"merged nonrational/myrepo#131 (squash, abc1234)"* ]]
+}
+
+test_rw_merge_waits_for_pending_async_merge() {
+  rwm_async '{"status":"pending","details":{"message":"queued","uuid":"u-1","merge_method":"squash","merge_action":"direct_merge","expected_head_sha":"h"}}' \
+            '{"status":"merged","details":{"message":"done","sha":"def5678"}}'
+  [ "$RWM_RC" = 0 ] && [[ "$RWM_OUT" == *"(squash, def5678)"* ]]
+}
+
+test_rw_merge_follows_existing_request_on_409() {
+  rwm_async '{"status":"pending","details":{"message":"already pending","uuid":"u-2","merge_method":"squash","merge_action":"direct_merge","expected_head_sha":"h"}}' \
+            '{"status":"merged","details":{"message":"done","sha":"aaa1111"}}' 1
+  [ "$RWM_RC" = 0 ] && [[ "$RWM_OUT" == *"(squash, aaa1111)"* ]]
+}
+
+test_rw_merge_keeps_waiting_through_a_failed_poll() {
+  rwm_async '{"status":"pending","details":{"message":"queued","uuid":"u-4","merge_method":"squash","merge_action":"direct_merge","expected_head_sha":"h"}}' ''
+  [ "$RWM_RC" = 1 ] && [[ "$RWM_OUT" == *"u-4 still pending"* ]] && [[ "$RWM_OUT" != *"no response"* ]]
+}
+
+test_rw_merge_reports_failed_async_merge() {
+  rwm_async '{"status":"pending","details":{"message":"queued","uuid":"u-3","merge_method":"squash","merge_action":"direct_merge","expected_head_sha":"h"}}' \
+            '{"status":"failed","details":{"message":"Head branch was modified"}}'
+  [ "$RWM_RC" = 1 ] && [[ "$RWM_OUT" == *"Head branch was modified"* ]]
+}
+
+test_rw_merge_reports_refused_request() {
+  rwm_async '{"message":"Pull Request is not mergeable"}' '' 1
+  [ "$RWM_RC" = 1 ] && [[ "$RWM_OUT" == *"Pull Request is not mergeable"* ]]
 }
 
 # --- review-react end to end (stubbed externals) -------------------------------
 # Runs the real script with gh/claude stubbed on PATH. The gh stub serves
 # $GH_PR_VIEW_JSON for `pr view` (rw-merge's readiness probe) and records a
-# `pr merge` call as $RW_HOME/merged-marker.
+# merge-async request as $RW_HOME/merged-marker.
 
 RR_BIN="$(mktemp -d)"
 # A real bare origin, so the wrappers' clone/fetch/worktree steps run for real.
@@ -322,9 +360,13 @@ cat > "$RR_BIN/gh" <<'STUB'
 case "$1 $2" in
   "repo clone") git clone --quiet "$RR_ORIGIN" "$4" ;;
   "pr view")    printf '%s\n' "$GH_PR_VIEW_JSON" ;;
-  "pr merge")   : > "$RW_HOME/merged-marker" ;;
   "pr edit")    echo "$*" >> "$RW_HOME/gh-edits.log" ;;
-  api*)         printf '%s\n' "${GH_API_JSON:-[]}" ;;
+  "pr comment") echo "$*" >> "$RW_HOME/gh-comments.log" ;;
+  api*)         case "$*" in
+                  *merge-async*) : > "$RW_HOME/merged-marker"
+                                 echo '{"status":"merged","details":{"message":"done","sha":"abc1234"}}' ;;
+                  *) printf '%s\n' "${GH_API_JSON:-[]}" ;;
+                esac ;;
 esac
 exit 0
 STUB
@@ -361,12 +403,26 @@ test_react_approved_merges_then_marks_seen() {
   [ "$ok" = 1 ]
 }
 
-test_react_approved_unmergeable_stays_unseen() {
+# A failed merge used to stay unseen, so every poll paid for a fresh agent session
+# that ended in the same refusal. Now it stops and tells the operator once.
+test_react_approved_unmergeable_marks_seen_and_comments() {
   local home; home="$(mktemp -d)"
   GH_PR_VIEW_JSON="$RR_RED" rr_invoke "$home" APPROVED
   local ok=0
   [ ! -f "$home/merged-marker" ] \
-    && [ ! -f "$home/state/nonrational__myrepo__131.seen" ] && ok=1
+    && [ "$(cat "$home/state/nonrational__myrepo__131.seen" 2>/dev/null)" = "REV_1" ] \
+    && grep -q 'a CI check is red' "$home/gh-comments.log" 2>/dev/null && ok=1
+  rm -rf "$home"
+  [ "$ok" = 1 ]
+}
+
+# rw-merge can stop waiting while GitHub finishes the merge; no false alarm then.
+test_react_skips_comment_when_pr_merged_anyway() {
+  local home; home="$(mktemp -d)"
+  GH_API_JSON=true GH_PR_VIEW_JSON="$RR_RED" rr_invoke "$home" APPROVED
+  local ok=0
+  [ ! -f "$home/gh-comments.log" ] \
+    && [ "$(cat "$home/state/nonrational__myrepo__131.seen" 2>/dev/null)" = "REV_1" ] && ok=1
   rm -rf "$home"
   [ "$ok" = 1 ]
 }
@@ -884,8 +940,14 @@ check test_merge_ready_names_failed_check
 check test_rw_merge_unknown_but_merged_exits_zero
 check test_rw_merge_unknown_unmerged_refuses_after_window
 check test_rw_merge_success_prints_sha
+check test_rw_merge_waits_for_pending_async_merge
+check test_rw_merge_follows_existing_request_on_409
+check test_rw_merge_reports_failed_async_merge
+check test_rw_merge_keeps_waiting_through_a_failed_poll
+check test_rw_merge_reports_refused_request
 check test_react_approved_merges_then_marks_seen
-check test_react_approved_unmergeable_stays_unseen
+check test_react_approved_unmergeable_marks_seen_and_comments
+check test_react_skips_comment_when_pr_merged_anyway
 check test_react_changes_requested_marks_seen_without_merging
 check test_react_runs_in_its_own_worktree_and_removes_it
 check test_react_replaces_stale_worktree
