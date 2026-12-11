@@ -123,11 +123,14 @@ rw_merge_ready() { # owner repo pr — READY | PENDING | UNKNOWN | NOT_READY <re
 # documents merge-async as the required route for them, and it serves any PR.
 # For a stacked PR it also merges every open PR below it in the stack.
 rw_merge_async() { # owner repo pr — prints the merge commit sha, or "queued"; fails with the reason on stderr
-  local path="repos/$1/$2/pulls/$3/merge-async" res next status msg uuid waited=0
+  local path="repos/$1/$2/pulls/$3/merge-async" res next status msg uuid err waited=0
   local step="${RW_MERGE_STEP:-5}" limit="${RW_MERGE_WAIT_SECS:-300}"
   # A 409 means a request is already pending; gh exits non-zero but its body
-  # carries that request's uuid, so read the body either way.
-  res="$(gh api -X PUT "$path" -f merge_method=squash -f merge_action=direct_merge 2>/dev/null)"
+  # carries that request's uuid, so read the body either way. gh's stderr is the
+  # only explanation when the body is empty or not JSON.
+  err="$(mktemp)"
+  res="$(gh api -X PUT "$path" -f merge_method=squash -f merge_action=direct_merge 2>"$err")"
+  msg="$(head -n1 "$err" | cut -c1-200)"; rm -f "$err"
   while :; do
     status="$(jq -r '.status // empty' <<<"$res" 2>/dev/null)"
     case "$status" in
@@ -144,10 +147,27 @@ rw_merge_async() { # owner repo pr — prints the merge commit sha, or "queued";
         next="$(gh api "$path/$uuid" 2>/dev/null)"
         jq -e '.status' <<<"$next" >/dev/null 2>&1 && res="$next" ;;
       *)
-        msg="$(jq -r '.details.message // .message // empty' <<<"$res" 2>/dev/null)"
+        msg="$(jq -r '.details.message // .message // empty' <<<"$res" 2>/dev/null || true)${msg:+ ($msg)}"
         echo "merge-async ${status:-refused}: ${msg:-no response from GitHub}" >&2; return 1 ;;
     esac
   done
+}
+
+# Merging a lower PR of a stack first splits it: GitHub retargets the PR above
+# and leaves it to merge on its own. When an open PR higher in the same stack is
+# approved too, its merge-async carries this one, so leave the merge to it.
+rw_upstack_approved() { # owner repo pr — prints the approved open PR above this one, if any
+  local stack n state above=0
+  stack="$(gh api "repos/$1/$2/pulls/$3" --jq '.stack.number // empty' 2>/dev/null)" || return 0
+  [ -n "$stack" ] || return 0
+  # The stack lists its PRs bottom to top.
+  while IFS=$'\t' read -r n state; do
+    if [ "$n" = "$3" ]; then above=1; continue; fi
+    [ "$above" = 1 ] && [ "$state" = open ] || continue
+    if [ "$(gh pr view "$n" --repo "$1/$2" --json reviewDecision --jq .reviewDecision 2>/dev/null)" = APPROVED ]; then
+      echo "$n"; return 0
+    fi
+  done < <(gh api "repos/$1/$2/stacks/$stack" --jq '.pull_requests[] | [.number, .state] | @tsv' 2>/dev/null)
 }
 
 rw_clone_dir() { # owner repo

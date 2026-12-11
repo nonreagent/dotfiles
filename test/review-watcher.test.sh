@@ -340,6 +340,53 @@ test_rw_merge_reports_refused_request() {
   [ "$RWM_RC" = 1 ] && [[ "$RWM_OUT" == *"Pull Request is not mergeable"* ]]
 }
 
+# A stacked PR merges everything below it. Merging a lower PR first split a stack:
+# the upper PR was retargeted and left open. rw-merge on #131 sees approved #132
+# above it in stack 3 and leaves the merge to #132.
+rwm_stacked() { # upstack_review_decision — sets RWM_OUT, RWM_RC, RWM_MERGED
+  local home bin; home="$(mktemp -d)"; bin="$(mktemp -d)"; : > "$home/config"
+  cat > "$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  "pr view 132"*)       echo "$UP_DECISION" ;;   # the caller asks for --jq .reviewDecision
+  "pr view"*)           echo '{"reviewDecision":"APPROVED","mergeable":"MERGEABLE","statusCheckRollup":[]}' ;;
+  *merge-async*)        : > "$RW_HOME/merged-marker"
+                        echo '{"status":"merged","details":{"message":"done","sha":"abc1234"}}' ;;
+  *stacks/3*)           printf '131\topen\n132\topen\n' ;;
+  *pulls/131*)          printf '3\n' ;;
+esac
+exit 0
+STUB
+  chmod +x "$bin/gh"
+  RWM_OUT="$(RW_HOME="$home" PATH="$bin:$PATH" UP_DECISION="$1" \
+    "$REPO/overlay/bin/rw-merge" nonrational myrepo 131 2>&1)"; RWM_RC=$?
+  RWM_MERGED=0; [ -f "$home/merged-marker" ] && RWM_MERGED=1
+  rm -rf "$home" "$bin"
+}
+
+test_rw_merge_defers_to_approved_upstack_pr() {
+  rwm_stacked APPROVED
+  [ "$RWM_RC" = 0 ] && [ "$RWM_MERGED" = 0 ] && [[ "$RWM_OUT" == *"leaving the merge to #132"* ]]
+}
+
+test_rw_merge_merges_alone_when_upstack_unapproved() {
+  rwm_stacked REVIEW_REQUIRED
+  [ "$RWM_RC" = 0 ] && [ "$RWM_MERGED" = 1 ]
+}
+
+test_rw_merge_failure_keeps_gh_error() {
+  local bin err; bin="$(mktemp -d)"
+  cat > "$bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/pulls/1/merge-async)" >&2
+exit 1
+STUB
+  chmod +x "$bin/gh"
+  err="$(PATH="$bin:$PATH" rw_merge_async o r 1 2>&1 >/dev/null)"
+  rm -rf "$bin"
+  [[ "$err" == *"HTTP 502: Bad Gateway"* ]]
+}
+
 # --- review-react end to end (stubbed externals) -------------------------------
 # Runs the real script with gh/claude stubbed on PATH. The gh stub serves
 # $GH_PR_VIEW_JSON for `pr view` (rw-merge's readiness probe) and records a
@@ -945,6 +992,9 @@ check test_rw_merge_follows_existing_request_on_409
 check test_rw_merge_reports_failed_async_merge
 check test_rw_merge_keeps_waiting_through_a_failed_poll
 check test_rw_merge_reports_refused_request
+check test_rw_merge_defers_to_approved_upstack_pr
+check test_rw_merge_merges_alone_when_upstack_unapproved
+check test_rw_merge_failure_keeps_gh_error
 check test_react_approved_merges_then_marks_seen
 check test_react_approved_unmergeable_marks_seen_and_comments
 check test_react_skips_comment_when_pr_merged_anyway

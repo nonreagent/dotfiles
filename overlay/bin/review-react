@@ -72,7 +72,7 @@ else
     echo "review-react: rw-merge did not merge $owner/$repo#$pr; marking the approval seen" | tee -a "$log" >&2
     gh pr comment "$pr" --repo "$owner/$repo" \
        --body "@nonrational: approved, but the watcher could not merge it: ${reason:-see the watcher log}. Approve again to retry, or merge by hand." \
-       >/dev/null 2>&1 \
+       2>&1 >/dev/null | tee -a "$log" >&2 \
       || echo "review-react: could not comment on $owner/$repo#$pr either" | tee -a "$log" >&2
   fi
   rw_mark_seen "$owner" "$repo" "$pr" "$review_id"
