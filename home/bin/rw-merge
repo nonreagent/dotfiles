@@ -13,6 +13,12 @@ unknown_window="${RW_UNKNOWN_SECS:-30}"
 unknown_step="${RW_UNKNOWN_STEP:-5}"
 unknown_waited=0
 
+up="$(rw_upstack_approved "$owner" "$repo" "$pr")"
+if [ -n "$up" ]; then
+  echo "rw-merge: $owner/$repo#$pr sits below approved #$up in its stack; leaving the merge to #$up"
+  exit 0
+fi
+
 while [ "$attempt" -le "$max_attempts" ]; do
   v="$(rw_merge_ready "$owner" "$repo" "$pr")"
   case "${v%% *}" in
