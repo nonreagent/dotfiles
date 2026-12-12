@@ -66,11 +66,15 @@ while IFS= read -r -d '' top; do
 done < <(find "$SRC" -mindepth 1 -maxdepth 1 -print0)
 [ "$pruned" -gt 0 ] && echo "pruned $pruned orphaned symlink(s)"
 
-cat <<'EOF'
+# Only for a person at a terminal: new-exe-box.sh runs this over a non-tty ssh
+# pipe and performs both steps itself, so the hint would read as stale there.
+if [ -t 1 ]; then
+  cat <<'EOF'
 
 Next steps on this VM:
   1. gh auth login                    # as @nonreagent (sets up the git credential helper)
   2. ~/.claude/sync-plugins.sh        # install enabled Claude plugins
 EOF
+fi
 
 exit "$rc"
