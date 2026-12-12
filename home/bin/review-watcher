@@ -46,6 +46,12 @@ rw_dispatch_review() { # owner repo pr event_id requester requested_at author cl
          >/dev/null 2>&1 || true
       rw_mark_request_seen "$owner" "$repo" "$pr" "$eid" ;;
     REVIEW)
+      # review-pr checks this too, but it reports into a detached tmux session the
+      # journal never sees, and every poll would relaunch it only to exit at once.
+      if [ ! -f "$RW_HOME/review-playbook.md" ]; then
+        echo "$RW_HOME/review-playbook.md is missing; run ~/bin/setup-review-watcher. Holding review of $owner/$repo#$pr" >&2
+        return
+      fi
       rw_launch "$(rw_review_session_name "$owner" "$repo" "$pr")" "review of $owner/$repo#$pr" \
         "$HERE/review-pr" "$owner" "$repo" "$pr" "$eid" "$requester" "$at" ;;
   esac
