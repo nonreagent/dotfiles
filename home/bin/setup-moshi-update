@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Install a daily systemd user timer that keeps moshi-hook current. User units,
+# not system ones: moshi-hook's own service is a user unit, and lingering keeps
+# both running without a login session. Safe to re-run.
+set -euo pipefail
+UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$UNITS"
+
+cat > "$UNITS/moshi-hook-update.service" <<EOF
+[Unit]
+Description=Update moshi-hook to the latest release
+
+[Service]
+Type=oneshot
+ExecStart=$HOME/bin/moshi-hook-update
+EOF
+
+cat > "$UNITS/moshi-hook-update.timer" <<'EOF'
+[Unit]
+Description=Daily moshi-hook update
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl --user daemon-reload
+systemctl --user enable --now moshi-hook-update.timer
+echo "moshi-hook auto-update installed. Next run: systemctl --user list-timers moshi-hook-update.timer"
+echo "Logs: journalctl --user -u moshi-hook-update"

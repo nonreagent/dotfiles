@@ -75,6 +75,14 @@ Design + plan: `docs/superpowers/specs/2026-07-08-review-watcher-design.md`, `do
 
 `~/bin/wl-paste` is a shim, not Wayland. Claude Code on Linux falls back to `wl-paste` for ctrl+v image paste once `xclip` fails without a display; the shim answers by fetching the image from the mac over `127.0.0.1:2224`, a port the mac's ssh config reverse-forwards into every `*.exe.xyz` session. Nothing runs between pastes and only images cross. The mac half (launch agent, ssh include) lives in `nonrational/dotfiles`. Design: `docs/superpowers/specs/2026-09-07-clipboard-bridge-design.md`, plan: `docs/superpowers/plans/2026-09-07-clipboard-bridge.md`.
 
+### Moshi hook auto-update (optional)
+
+`~/bin/moshi-hook-update` runs `moshi-hook update` and restarts the `moshi-hook` user service only when the version changed, since a restart drops any approval in flight. A daily systemd user timer runs it. One-time setup on the VM:
+
+    ~/bin/setup-moshi-update      # writes + enables moshi-hook-update.{service,timer} under ~/.config/systemd/user
+
+Check: `systemctl --user list-timers moshi-hook-update.timer` · logs: `journalctl --user -u moshi-hook-update`. Run now: `systemctl --user start moshi-hook-update`.
+
 ## Sync
 
 - **Source edits:** push to `nonrational/dotfiles`, then `./build.sh` here picks

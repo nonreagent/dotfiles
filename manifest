@@ -220,11 +220,13 @@ home/.vim/syntax_checkers/xhtml.vim	~/.vim/syntax_checkers/xhtml.vim
 home/.vim/syntax_checkers/xml.vim	~/.vim/syntax_checkers/xml.vim
 home/.vim/syntax_checkers/xslt.vim	~/.vim/syntax_checkers/xslt.vim
 home/.vimrc	~/.vimrc
+home/bin/moshi-hook-update	~/bin/moshi-hook-update
 home/bin/review-pr	~/bin/review-pr
 home/bin/review-react	~/bin/review-react
 home/bin/review-watcher	~/bin/review-watcher
 home/bin/review-watcher-lib.sh	~/bin/review-watcher-lib.sh
 home/bin/rw-merge	~/bin/rw-merge
+home/bin/setup-moshi-update	~/bin/setup-moshi-update
 home/bin/setup-review-watcher	~/bin/setup-review-watcher
 home/bin/try	~/bin/try
 home/bin/wl-paste	~/bin/wl-paste
