@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Pull the latest moshi-hook release and restart the daemon only when the
+# version moved: a restart drops the socket, and with it any approval in flight.
+# Run by the moshi-hook-update.timer that setup-moshi-update installs.
+set -euo pipefail
+BIN="${MOSHI_HOOK:-$HOME/.local/bin/moshi-hook}"
+
+before="$("$BIN" --version)"
+"$BIN" update
+after="$("$BIN" --version)"
+
+if [ "$before" != "$after" ]; then
+  # try-restart leaves a stopped daemon stopped.
+  systemctl --user try-restart moshi-hook.service
+  echo "restarted moshi-hook: $before -> $after"
+fi
